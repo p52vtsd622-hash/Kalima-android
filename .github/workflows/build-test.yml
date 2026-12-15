@@ -1,0 +1,83 @@
+name: Build Kalima Test APK
+# Builds the separate "Kalima Test" app (app.kalima.test) for trying new features.
+# It never publishes a release or update: the APK is only kept on this run's page.
+on:
+  push:
+    branches: [main]
+    paths: [kalima-test.zip]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kalima-test
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the files
+        uses: actions/checkout@v4
+      - name: Unpack the test project
+        run: |
+          if [ ! -f kalima-test.zip ]; then echo '::error::Upload kalima-test.zip to the repository first.'; exit 1; fi
+          mkdir -p project
+          unzip -q kalima-test.zip -d project
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Prepare Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0'
+      - name: Restore the Kalima signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KALIMA_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then echo '::error::The KALIMA signing secrets are missing.'; exit 1; fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/kalima.keystore"
+          chmod 600 "$RUNNER_TEMP/kalima.keystore"
+      - name: Build and test Kalima Test
+        working-directory: project
+        env:
+          KALIMA_TEST_BUILD: "true"
+          KALIMA_KEYSTORE_PATH: ${{ runner.temp }}/kalima.keystore
+          KALIMA_KEYSTORE_PASSWORD: ${{ secrets.KALIMA_KEYSTORE_PASSWORD }}
+          KALIMA_KEY_ALIAS: ${{ secrets.KALIMA_KEY_ALIAS }}
+          KALIMA_KEY_PASSWORD: ${{ secrets.KALIMA_KEY_PASSWORD }}
+        run: |
+          python3 verification/check_android_regex.py
+          gradle testReleaseUnitTest assembleRelease --no-daemon --stacktrace
+      - name: Confirm this is the separate test app
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=project/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" | head -n 1 | tee "$RUNNER_TEMP/badging.txt"
+          grep -Fq "name='app.kalima.test'" "$RUNNER_TEMP/badging.txt"
+          mkdir -p out
+          cp "$apk" "out/Kalima-Test-${{ github.run_number }}.apk"
+      - name: Keep the test APK on this run's page
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kalima-Test-APK
+          path: out/*.apk
+          retention-days: 30
+          if-no-files-found: error
+      - name: Keep test reports if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kalima-Test-reports
+          path: project/app/build/reports/
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kalima.keystore"
