@@ -1,0 +1,58 @@
+name: Build Kalima iOS
+# Builds an unsigned Kalima.ipa from kalima-ios.zip for personal sideloading (Sideloadly, AltStore, SideStore).
+# It never publishes anything: the file is only kept on this run's page.
+on:
+  push:
+    branches: [main]
+    paths: [kalima-ios.zip]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kalima-ios
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Get the files
+        uses: actions/checkout@v4
+      - name: Unpack the iOS project
+        run: |
+          if [ ! -f kalima-ios.zip ]; then echo '::error::Upload kalima-ios.zip to the repository first.'; exit 1; fi
+          mkdir -p ios
+          unzip -q kalima-ios.zip -d ios
+      - name: Choose Xcode
+        run: |
+          set -euo pipefail
+          newest=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | tail -n 1 || true)
+          if [ -n "$newest" ]; then sudo xcode-select -s "$newest"; fi
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt 26 ]; then echo '::error::Kalima for iPhone needs the iOS 26 SDK or newer.'; exit 1; fi
+      - name: Create the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodebuild -quiet -project Kalima.xcodeproj -scheme Kalima -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package Kalima.ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          mkdir -p Payload out
+          cp -R build/Build/Products/Release-iphoneos/Kalima.app Payload/
+          zip -qry "out/Kalima-iOS-${{ github.run_number }}.ipa" Payload
+      - name: Keep Kalima.ipa on this run's page
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kalima-iOS-IPA
+          path: ios/out/*.ipa
+          retention-days: 30
+          if-no-files-found: error
